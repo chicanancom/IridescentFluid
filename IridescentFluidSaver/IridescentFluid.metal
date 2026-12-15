@@ -21,6 +21,7 @@ struct FluidUniforms {
 
 struct VertexOut {
     float4 position [[position]];
+    float2 texCoord;
 };
 
 vertex VertexOut vertex_main(uint vertexID [[vertex_id]]) {
@@ -34,6 +35,7 @@ vertex VertexOut vertex_main(uint vertexID [[vertex_id]]) {
     };
     VertexOut out;
     out.position = float4(positions[vertexID], 0.0, 1.0);
+    out.texCoord = float2((positions[vertexID].x + 1.0) * 0.5, 1.0 - (positions[vertexID].y + 1.0) * 0.5);
     return out;
 }
 
@@ -163,8 +165,8 @@ float3 evalWaveColor(float2 p, float t, constant FluidUniforms& u) {
     return col;
 }
 
-fragment float4 fragment_main(VertexOut in [[stage_in]],
-                              constant FluidUniforms& u [[buffer(0)]]) {
+fragment float4 fragment_wave(VertexOut in [[stage_in]],
+                            constant FluidUniforms& u [[buffer(0)]]) {
     float2 fragCoord = float2(in.position.x, u.resolution.y - in.position.y);
     float2 uv = fragCoord / u.resolution;
     float aspect = u.resolution.x / max(u.resolution.y, 1.0);
@@ -175,8 +177,17 @@ fragment float4 fragment_main(VertexOut in [[stage_in]],
 
     float t = u.time * 0.26;
     float3 col = evalWaveColor(p, t, u);
+    return float4(clamp(col, 0.0, 1.0), 1.0);
+}
+
+fragment float4 fragment_composite(VertexOut in [[stage_in]],
+                                 texture2d<float> waveTex [[texture(0)]],
+                                 constant FluidUniforms& u [[buffer(0)]]) {
+    constexpr sampler texSampler(mag_filter::linear, min_filter::linear, address::clamp_to_edge);
+    float3 col = waveTex.sample(texSampler, in.texCoord).rgb;
 
     if (u.grain > 0.001) {
+        float2 fragCoord = float2(in.position.x, u.resolution.y - in.position.y);
         float dynamicGrain = hash12(fragCoord + fract(u.time * 10.0) * 100.0);
         float grainStrength = u.grain + u.audioMid * 0.05;
         float grain = (dynamicGrain - 0.5) * grainStrength;

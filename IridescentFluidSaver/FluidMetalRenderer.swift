@@ -116,8 +116,11 @@ struct FluidPalette {
 final class FluidMetalRenderer: NSObject, MTKViewDelegate {
     private let device: MTLDevice
     private let commandQueue: MTLCommandQueue
-    private let pipelineState: MTLRenderPipelineState
+    private let wavePipeline: MTLRenderPipelineState
+    private let compositePipeline: MTLRenderPipelineState
+    private var waveTexture: MTLTexture?
 
+    var waveDrawableSize: CGSize = .zero
     var paletteIndex: Int = 0
     var waveScale: Float = 1.0
     var blur: Float = 0.75
@@ -151,22 +154,30 @@ final class FluidMetalRenderer: NSObject, MTKViewDelegate {
               let source = try? String(contentsOf: metalURL, encoding: .utf8),
               let library = try? device.makeLibrary(source: source, options: nil),
               let vertexFn = library.makeFunction(name: "vertex_main"),
-              let fragmentFn = library.makeFunction(name: "fragment_main") else {
+              let waveFn = library.makeFunction(name: "fragment_wave"),
+              let compositeFn = library.makeFunction(name: "fragment_composite") else {
             return nil
         }
 
-        let desc = MTLRenderPipelineDescriptor()
-        desc.vertexFunction = vertexFn
-        desc.fragmentFunction = fragmentFn
-        desc.colorAttachments[0].pixelFormat = mtkView.colorPixelFormat
+        let waveDesc = MTLRenderPipelineDescriptor()
+        waveDesc.vertexFunction = vertexFn
+        waveDesc.fragmentFunction = waveFn
+        waveDesc.colorAttachments[0].pixelFormat = mtkView.colorPixelFormat
 
-        guard let pso = try? device.makeRenderPipelineState(descriptor: desc) else {
+        let compDesc = MTLRenderPipelineDescriptor()
+        compDesc.vertexFunction = vertexFn
+        compDesc.fragmentFunction = compositeFn
+        compDesc.colorAttachments[0].pixelFormat = mtkView.colorPixelFormat
+
+        guard let wavePSO = try? device.makeRenderPipelineState(descriptor: waveDesc),
+              let compPSO = try? device.makeRenderPipelineState(descriptor: compDesc) else {
             return nil
         }
 
         self.device = device
         self.commandQueue = queue
-        self.pipelineState = pso
+        self.wavePipeline = wavePSO
+        self.compositePipeline = compPSO
         super.init()
 
         mtkView.device = device
@@ -180,6 +191,23 @@ final class FluidMetalRenderer: NSObject, MTKViewDelegate {
     }
 
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
+
+    private func ensureWaveTexture(width: Int, height: Int, format: MTLPixelFormat) -> MTLTexture? {
+        if let tex = waveTexture, tex.width == width, tex.height == height, tex.pixelFormat == format {
+            return tex
+        }
+        let desc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: format,
+            width: max(width, 1),
+            height: max(height, 1),
+            mipmapped: false
+        )
+        desc.usage = [.renderTarget, .shaderRead]
+        desc.storageMode = .private
+        let tex = device.makeTexture(descriptor: desc)
+        waveTexture = tex
+        return tex
+    }
 
     func draw(in view: MTKView) {
         let now = CACurrentMediaTime()
@@ -206,18 +234,27 @@ final class FluidMetalRenderer: NSObject, MTKViewDelegate {
         currentC3 = simd_mix(currentC3, target.c3, SIMD4<Float>(repeating: factor))
         currentC4 = simd_mix(currentC4, target.c4, SIMD4<Float>(repeating: factor))
 
-        guard let descriptor = view.currentRenderPassDescriptor,
+        let targetWaveSize = (waveDrawableSize.width >= 1 && waveDrawableSize.height >= 1)
+            ? waveDrawableSize
+            : view.drawableSize
+        let waveW = max(Int(targetWaveSize.width), 1)
+        let waveH = max(Int(targetWaveSize.height), 1)
+
+        guard let waveTex = ensureWaveTexture(width: waveW, height: waveH, format: view.colorPixelFormat),
+              let compDescriptor = view.currentRenderPassDescriptor,
               let drawable = view.currentDrawable,
-              let commandBuffer = commandQueue.makeCommandBuffer(),
-              let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: descriptor) else {
+              let commandBuffer = commandQueue.makeCommandBuffer() else {
             return
         }
 
-        let w = Float(max(view.drawableSize.width, 1.0))
-        let h = Float(max(view.drawableSize.height, 1.0))
+        // Pass 1: Render fluid waves at Wave GPU resolution
+        let wavePass = MTLRenderPassDescriptor()
+        wavePass.colorAttachments[0].texture = waveTex
+        wavePass.colorAttachments[0].loadAction = .dontCare
+        wavePass.colorAttachments[0].storeAction = .store
 
-        var uniforms = FluidUniforms(
-            resolution: SIMD2<Float>(w, h),
+        var waveUniforms = FluidUniforms(
+            resolution: SIMD2<Float>(Float(waveW), Float(waveH)),
             mouse: .zero,
             time: accumulatedTime,
             waveScale: waveScale,
@@ -234,10 +271,26 @@ final class FluidMetalRenderer: NSObject, MTKViewDelegate {
             c4: currentC4
         )
 
-        encoder.setRenderPipelineState(pipelineState)
-        encoder.setFragmentBytes(&uniforms, length: MemoryLayout<FluidUniforms>.stride, index: 0)
-        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
-        encoder.endEncoding()
+        if let waveEncoder = commandBuffer.makeRenderCommandEncoder(descriptor: wavePass) {
+            waveEncoder.setRenderPipelineState(wavePipeline)
+            waveEncoder.setFragmentBytes(&waveUniforms, length: MemoryLayout<FluidUniforms>.stride, index: 0)
+            waveEncoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
+            waveEncoder.endEncoding()
+        }
+
+        // Pass 2: Composite wave texture + Film Grain at Grain GPU resolution
+        let outW = Float(max(view.drawableSize.width, 1.0))
+        let outH = Float(max(view.drawableSize.height, 1.0))
+        var compUniforms = waveUniforms
+        compUniforms.resolution = SIMD2<Float>(outW, outH)
+
+        if let compEncoder = commandBuffer.makeRenderCommandEncoder(descriptor: compDescriptor) {
+            compEncoder.setRenderPipelineState(compositePipeline)
+            compEncoder.setFragmentTexture(waveTex, index: 0)
+            compEncoder.setFragmentBytes(&compUniforms, length: MemoryLayout<FluidUniforms>.stride, index: 0)
+            compEncoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
+            compEncoder.endEncoding()
+        }
 
         commandBuffer.present(drawable)
         commandBuffer.commit()

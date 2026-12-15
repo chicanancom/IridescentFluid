@@ -2,11 +2,12 @@ import Cocoa
 import MetalKit
 import IOKit.ps
 
-final class DesktopWallpaperAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+final class DesktopWallpaperAppDelegate: NSObject, NSApplicationDelegate {
     private var windows: [NSWindow] = []
     private var mtkViews: [MTKView] = []
     private var renderers: [FluidMetalRenderer] = []
     private var statusItem: NSStatusItem?
+    private var popover: NSPopover?
     private var batteryTimer: Timer?
     private let audioMonitor = SystemAudioMonitor()
 
@@ -20,6 +21,7 @@ final class DesktopWallpaperAppDelegate: NSObject, NSApplicationDelegate, NSMenu
     private let keyMusicMode = "musicMode" // 1 = Bass (default), 0 = Vocal
     private let keyGrain = "filmGrain"
     private let keyRenderScale = "renderScale"
+    private let keyGrainScale = "grainScale"
 
     private var isUserPaused: Bool {
         get { defaults.bool(forKey: keyPaused) }
@@ -75,31 +77,36 @@ final class DesktopWallpaperAppDelegate: NSObject, NSApplicationDelegate, NSMenu
         set { defaults.set(min(max(newValue, 0.3), 1.0), forKey: keyRenderScale) }
     }
 
-    private var statusMenuItem: NSMenuItem?
-    private var toggleAnimItem: NSMenuItem?
-    private var musicReactiveItem: NSMenuItem?
-    private var musicModeItems: [Int: NSMenuItem] = [:]
-    private var grainItem: NSMenuItem?
-    private var pauseBatteryItem: NSMenuItem?
-    private var scaleLabel: NSTextField?
-    private var scaleSlider: NSSlider?
-    private var isMenuOpen = false
-    private var fpsItems: [Int: NSMenuItem] = [:]
-    private var paletteItems: [Int: NSMenuItem] = [:]
-    private var autoCycleItem: NSMenuItem?
-    private var cycleTickCount = 0
+    private var grainScale: Double {
+        get {
+            let v = defaults.double(forKey: keyGrainScale)
+            return v > 0 ? min(max(v, 0.3), 1.0) : 0.8
+        }
+        set { defaults.set(min(max(newValue, 0.3), 1.0), forKey: keyGrainScale) }
+    }
+
+    // Popover UI controls
+    private var statusLabel: NSTextField?
+    private var animCheck: NSButton?
+    private var musicCheck: NSButton?
+    private var musicModePopup: NSPopUpButton?
+    private var fpsPopup: NSPopUpButton?
+    private var batteryCheck: NSButton?
+    private var palettePopup: NSPopUpButton?
+    private var autoCycleCheck: NSButton?
+    private var grainCheck: NSButton?
+    private var waveScaleLabel: NSTextField?
+    private var waveScaleSlider: NSSlider?
+    private var grainScaleLabel: NSTextField?
+    private var grainScaleSlider: NSSlider?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        if defaults.object(forKey: keyFPS) == nil {
-            defaults.set(30, forKey: keyFPS)
-        }
-        if defaults.object(forKey: keyMusicReactive) == nil {
-            defaults.set(true, forKey: keyMusicReactive)
-        }
-        if defaults.object(forKey: keyRenderScale) == nil {
-            defaults.set(0.6, forKey: keyRenderScale)
-        }
-        setupMenuBar()
+        if defaults.object(forKey: keyFPS) == nil { defaults.set(30, forKey: keyFPS) }
+        if defaults.object(forKey: keyMusicReactive) == nil { defaults.set(true, forKey: keyMusicReactive) }
+        if defaults.object(forKey: keyRenderScale) == nil { defaults.set(0.6, forKey: keyRenderScale) }
+        if defaults.object(forKey: keyGrainScale) == nil { defaults.set(0.8, forKey: keyGrainScale) }
+
+        setupStatusItemAndPopover()
         setupWindows()
         applyStateToViews()
 
@@ -116,7 +123,7 @@ final class DesktopWallpaperAppDelegate: NSObject, NSApplicationDelegate, NSMenu
                 self.paletteIndex = (self.paletteIndex + 1) % FluidPalette.all.count
             }
             self.applyStateToViews()
-            self.refreshMenuUI()
+            self.refreshUI()
         }
     }
 
@@ -132,7 +139,7 @@ final class DesktopWallpaperAppDelegate: NSObject, NSApplicationDelegate, NSMenu
         return isUserPaused || (pauseOnBattery && isOnBatteryPower())
     }
 
-    private func setupMenuBar() {
+    private func setupStatusItemAndPopover() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let button = item.button {
             if let img = NSImage(systemSymbolName: "sparkles", accessibilityDescription: "Iridescent Fluid") {
@@ -142,155 +149,197 @@ final class DesktopWallpaperAppDelegate: NSObject, NSApplicationDelegate, NSMenu
                 button.title = "✦"
             }
             button.toolTip = "Iridescent Fluid Wallpaper (Metal)"
+            button.target = self
+            button.action = #selector(togglePopover(_:))
         }
-
-        let menu = NSMenu()
-
-        let status = NSMenuItem(title: "Đang chạy (Metal)", action: nil, keyEquivalent: "")
-        status.isEnabled = false
-        menu.addItem(status)
-        self.statusMenuItem = status
-
-        menu.addItem(.separator())
-
-        let toggleAnim = NSMenuItem(title: "Hiệu ứng động", action: #selector(toggleAnimation), keyEquivalent: "p")
-        toggleAnim.target = self
-        menu.addItem(toggleAnim)
-        self.toggleAnimItem = toggleAnim
-
-        let musicItem = NSMenuItem(title: "Chuyển động theo nhạc", action: #selector(toggleMusicReactive), keyEquivalent: "m")
-        musicItem.target = self
-        menu.addItem(musicItem)
-        self.musicReactiveItem = musicItem
-
-        let modeMenuItem = NSMenuItem(title: "Kiểu bắt nhạc", action: nil, keyEquivalent: "")
-        let modeSub = NSMenu()
-        for (tag, label) in [(0, "Vocal"), (1, "Bass")] {
-            let mi = NSMenuItem(title: label, action: #selector(selectMusicMode(_:)), keyEquivalent: "")
-            mi.target = self
-            mi.tag = tag
-            modeSub.addItem(mi)
-            musicModeItems[tag] = mi
-        }
-        modeMenuItem.submenu = modeSub
-        menu.addItem(modeMenuItem)
-
-        let fpsMenuItem = NSMenuItem(title: "Giới hạn FPS", action: nil, keyEquivalent: "")
-        let fpsSub = NSMenu()
-        for (fps, label) in [(60, "60 FPS"), (30, "30 FPS"), (15, "15 FPS")] {
-            let mi = NSMenuItem(title: label, action: #selector(selectFPS(_:)), keyEquivalent: "")
-            mi.target = self
-            mi.tag = fps
-            fpsSub.addItem(mi)
-            fpsItems[fps] = mi
-        }
-        fpsMenuItem.submenu = fpsSub
-        menu.addItem(fpsMenuItem)
-
-        let pauseBatt = NSMenuItem(title: "Tự tạm dừng khi dùng pin", action: #selector(togglePauseOnBattery), keyEquivalent: "b")
-        pauseBatt.target = self
-        menu.addItem(pauseBatt)
-        self.pauseBatteryItem = pauseBatt
-
-        let grainMenu = NSMenuItem(title: "Film Grain", action: #selector(toggleFilmGrain), keyEquivalent: "g")
-        grainMenu.target = self
-        menu.addItem(grainMenu)
-        self.grainItem = grainMenu
-
-        let palMenuItem = NSMenuItem(title: "Bảng màu", action: nil, keyEquivalent: "")
-        let palSub = NSMenu()
-        let autoCycle = NSMenuItem(title: "Tự đổi màu (3s)", action: #selector(toggleAutoCyclePalette), keyEquivalent: "")
-        autoCycle.target = self
-        palSub.addItem(autoCycle)
-        self.autoCycleItem = autoCycle
-        palSub.addItem(.separator())
-        for (idx, pal) in FluidPalette.all.enumerated() {
-            let mi = NSMenuItem(title: pal.name, action: #selector(selectPalette(_:)), keyEquivalent: "")
-            mi.target = self
-            mi.tag = idx
-            palSub.addItem(mi)
-            paletteItems[idx] = mi
-        }
-        palMenuItem.submenu = palSub
-        menu.addItem(palMenuItem)
-
-        menu.addItem(.separator())
-
-        let scaleContainer = NSView(frame: NSRect(x: 0, y: 0, width: 230, height: 74))
-        let label = NSTextField(labelWithString: "Độ phân giải GPU: \(Int(round(renderScale * 100)))%")
-        label.font = NSFont.systemFont(ofSize: 12, weight: .medium)
-        label.textColor = .labelColor
-        label.frame = NSRect(x: 16, y: 50, width: 198, height: 16)
-        scaleContainer.addSubview(label)
-        self.scaleLabel = label
-
-        let slider = NSSlider(value: renderScale, minValue: 0.3, maxValue: 1.0, target: self, action: #selector(renderScaleChanged(_:)))
-        slider.frame = NSRect(x: 16, y: 27, width: 198, height: 20)
-        slider.isContinuous = true
-        scaleContainer.addSubview(slider)
-        self.scaleSlider = slider
-
-        let presets: [(String, Int, CGFloat)] = [("30%", 30, 16), ("60%", 60, 84), ("100%", 100, 152)]
-        for (title, pct, xPos) in presets {
-            let btn = NSButton(title: title, target: self, action: #selector(selectScalePreset(_:)))
-            btn.bezelStyle = .rounded
-            btn.controlSize = .small
-            btn.tag = pct
-            btn.frame = NSRect(x: xPos, y: 3, width: 62, height: 20)
-            scaleContainer.addSubview(btn)
-        }
-
-        let scaleItem = NSMenuItem()
-        scaleItem.view = scaleContainer
-        menu.addItem(scaleItem)
-
-        menu.addItem(.separator())
-
-        let quitItem = NSMenuItem(title: "Thoát hình nền động", action: #selector(quitApp), keyEquivalent: "q")
-        quitItem.target = self
-        menu.addItem(quitItem)
-
-        menu.delegate = self
-        item.menu = menu
         self.statusItem = item
-        refreshMenuUI()
+
+        let vc = NSViewController()
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 270, height: 372))
+
+        var y: CGFloat = 342
+        let status = NSTextField(labelWithString: "Metal • 30 FPS")
+        status.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
+        status.textColor = .secondaryLabelColor
+        status.frame = NSRect(x: 16, y: y, width: 238, height: 16)
+        root.addSubview(status)
+        self.statusLabel = status
+
+        y -= 10
+        root.addSubview(makeSeparator(y: y))
+
+        y -= 26
+        let animBtn = makeCheckbox("Hiệu ứng động", y: y, action: #selector(toggleAnimation))
+        root.addSubview(animBtn)
+        self.animCheck = animBtn
+
+        y -= 24
+        let musicBtn = makeCheckbox("Chuyển động theo nhạc", y: y, action: #selector(toggleMusicReactive))
+        root.addSubview(musicBtn)
+        self.musicCheck = musicBtn
+
+        y -= 28
+        root.addSubview(makeRowLabel("Kiểu bắt nhạc:", y: y + 3))
+        let modePop = NSPopUpButton(frame: NSRect(x: 126, y: y, width: 128, height: 24), pullsDown: false)
+        modePop.addItems(withTitles: ["Theo lời (Vocal)", "Theo bass (Beat)"])
+        modePop.target = self
+        modePop.action = #selector(musicModeChanged(_:))
+        root.addSubview(modePop)
+        self.musicModePopup = modePop
+
+        y -= 28
+        root.addSubview(makeRowLabel("Giới hạn FPS:", y: y + 3))
+        let fpsPop = NSPopUpButton(frame: NSRect(x: 126, y: y, width: 128, height: 24), pullsDown: false)
+        fpsPop.addItems(withTitles: ["60 FPS", "30 FPS", "15 FPS"])
+        fpsPop.target = self
+        fpsPop.action = #selector(fpsChanged(_:))
+        root.addSubview(fpsPop)
+        self.fpsPopup = fpsPop
+
+        y -= 26
+        let battBtn = makeCheckbox("Tự tạm dừng khi dùng pin", y: y, action: #selector(togglePauseOnBattery))
+        root.addSubview(battBtn)
+        self.batteryCheck = battBtn
+
+        y -= 28
+        root.addSubview(makeRowLabel("Bảng màu:", y: y + 3))
+        let palPop = NSPopUpButton(frame: NSRect(x: 100, y: y, width: 154, height: 24), pullsDown: false)
+        palPop.addItems(withTitles: FluidPalette.all.map { $0.name })
+        palPop.target = self
+        palPop.action = #selector(paletteChanged(_:))
+        root.addSubview(palPop)
+        self.palettePopup = palPop
+
+        y -= 24
+        let cycleBtn = makeCheckbox("Tự đổi màu mượt (3s)", y: y, action: #selector(toggleAutoCyclePalette))
+        root.addSubview(cycleBtn)
+        self.autoCycleCheck = cycleBtn
+
+        y -= 10
+        root.addSubview(makeSeparator(y: y))
+
+        y -= 26
+        let grainBtn = makeCheckbox("Film Grain", y: y, action: #selector(toggleFilmGrain))
+        root.addSubview(grainBtn)
+        self.grainCheck = grainBtn
+
+        y -= 22
+        let wLabel = NSTextField(labelWithString: "GPU Sóng: 60%")
+        wLabel.font = NSFont.systemFont(ofSize: 12, weight: .medium)
+        wLabel.frame = NSRect(x: 16, y: y, width: 238, height: 16)
+        root.addSubview(wLabel)
+        self.waveScaleLabel = wLabel
+
+        y -= 22
+        let wSlider = NSSlider(value: renderScale, minValue: 0.3, maxValue: 1.0, target: self, action: #selector(renderScaleChanged(_:)))
+        wSlider.frame = NSRect(x: 16, y: y, width: 238, height: 20)
+        wSlider.isContinuous = true
+        root.addSubview(wSlider)
+        self.waveScaleSlider = wSlider
+
+        y -= 22
+        let gLabel = NSTextField(labelWithString: "GPU Film Grain: 80%")
+        gLabel.font = NSFont.systemFont(ofSize: 12, weight: .medium)
+        gLabel.frame = NSRect(x: 16, y: y, width: 238, height: 16)
+        root.addSubview(gLabel)
+        self.grainScaleLabel = gLabel
+
+        y -= 22
+        let gSlider = NSSlider(value: grainScale, minValue: 0.3, maxValue: 1.0, target: self, action: #selector(grainScaleChanged(_:)))
+        gSlider.frame = NSRect(x: 16, y: y, width: 238, height: 20)
+        gSlider.isContinuous = true
+        root.addSubview(gSlider)
+        self.grainScaleSlider = gSlider
+
+        y -= 12
+        root.addSubview(makeSeparator(y: y))
+
+        y -= 30
+        let quitBtn = NSButton(title: "Thoát hình nền động", target: self, action: #selector(quitApp))
+        quitBtn.bezelStyle = .rounded
+        quitBtn.frame = NSRect(x: 16, y: y, width: 238, height: 24)
+        root.addSubview(quitBtn)
+
+        vc.view = root
+        let pop = NSPopover()
+        pop.contentViewController = vc
+        pop.contentSize = root.frame.size
+        pop.behavior = .transient
+        self.popover = pop
+
+        refreshUI()
     }
 
-    private func refreshMenuUI() {
+    private func makeSeparator(y: CGFloat) -> NSBox {
+        let box = NSBox(frame: NSRect(x: 16, y: y, width: 238, height: 1))
+        box.boxType = .separator
+        return box
+    }
+
+    private func makeRowLabel(_ text: String, y: CGFloat) -> NSTextField {
+        let lbl = NSTextField(labelWithString: text)
+        lbl.font = NSFont.systemFont(ofSize: 12, weight: .regular)
+        lbl.frame = NSRect(x: 16, y: y, width: 108, height: 16)
+        return lbl
+    }
+
+    private func makeCheckbox(_ title: String, y: CGFloat, action: Selector) -> NSButton {
+        let btn = NSButton(checkboxWithTitle: title, target: self, action: action)
+        btn.font = NSFont.systemFont(ofSize: 13, weight: .regular)
+        btn.frame = NSRect(x: 16, y: y, width: 238, height: 20)
+        return btn
+    }
+
+    @objc private func togglePopover(_ sender: AnyObject?) {
+        guard let pop = popover, let button = statusItem?.button else { return }
+        if pop.isShown {
+            pop.performClose(sender)
+        } else {
+            refreshUI()
+            pop.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+            NSApp.activate(ignoringOtherApps: true)
+        }
+    }
+
+    private func refreshUI() {
         let paused = effectivePaused
         if isUserPaused {
-            statusMenuItem?.title = "Metal • Đang tạm dừng"
+            statusLabel?.stringValue = "Metal • Đang tạm dừng"
         } else if pauseOnBattery && isOnBatteryPower() {
-            statusMenuItem?.title = "Metal • Tạm dừng (đang dùng pin)"
+            statusLabel?.stringValue = "Metal • Tạm dừng (đang dùng pin)"
         } else if musicReactive {
             let modeLabel = (musicMode == 0) ? "Theo lời" : "Theo bass"
             let audioState = audioMonitor.isRunning
                 ? modeLabel
                 : (audioMonitor.lastError ?? "Chưa cấp quyền Audio")
-            statusMenuItem?.title = "Metal • \(targetFPS) FPS • \(audioState)"
+            statusLabel?.stringValue = "Metal • \(targetFPS) FPS • \(audioState)"
         } else {
-            statusMenuItem?.title = "Metal • Đang chạy (\(targetFPS) FPS)"
+            statusLabel?.stringValue = "Metal • Đang chạy (\(targetFPS) FPS)"
         }
 
-        toggleAnimItem?.state = isUserPaused ? .off : .on
-        musicReactiveItem?.state = musicReactive ? .on : .off
-        for (tag, mi) in musicModeItems {
-            mi.state = (tag == musicMode) ? .on : .off
-        }
-        pauseBatteryItem?.state = pauseOnBattery ? .on : .off
-        grainItem?.state = filmGrain ? .on : .off
+        animCheck?.state = isUserPaused ? .off : .on
+        musicCheck?.state = musicReactive ? .on : .off
+        musicModePopup?.selectItem(at: musicMode == 0 ? 0 : 1)
 
-        for (fps, mi) in fpsItems {
-            mi.state = (fps == targetFPS) ? .on : .off
+        let fpsIdx: Int
+        switch targetFPS {
+        case 60: fpsIdx = 0
+        case 15: fpsIdx = 2
+        default: fpsIdx = 1
         }
-        for (idx, mi) in paletteItems {
-            mi.state = (idx == paletteIndex) ? .on : .off
-        }
-        autoCycleItem?.state = autoCyclePalette ? .on : .off
-        scaleLabel?.stringValue = "Độ phân giải GPU: \(Int(round(renderScale * 100)))%"
-        if !isMenuOpen {
-            scaleSlider?.doubleValue = renderScale
-        }
+        fpsPopup?.selectItem(at: fpsIdx)
+
+        batteryCheck?.state = pauseOnBattery ? .on : .off
+        let safePal = max(0, min(FluidPalette.all.count - 1, paletteIndex))
+        palettePopup?.selectItem(at: safePal)
+        autoCycleCheck?.state = autoCyclePalette ? .on : .off
+        grainCheck?.state = filmGrain ? .on : .off
+
+        waveScaleLabel?.stringValue = "GPU Sóng: \(Int(round(renderScale * 100)))%"
+        waveScaleSlider?.doubleValue = renderScale
+        grainScaleLabel?.stringValue = "GPU Film Grain: \(Int(round(grainScale * 100)))%"
+        grainScaleSlider?.doubleValue = grainScale
+
         if let button = statusItem?.button {
             button.appearsDisabled = paused
         }
@@ -302,25 +351,27 @@ final class DesktopWallpaperAppDelegate: NSObject, NSApplicationDelegate, NSMenu
             renderers.forEach { $0.resetClock() }
         }
         applyStateToViews()
-        refreshMenuUI()
+        refreshUI()
     }
 
     @objc private func toggleMusicReactive() {
         musicReactive.toggle()
         applyStateToViews()
-        refreshMenuUI()
+        refreshUI()
     }
 
-    @objc private func selectMusicMode(_ sender: NSMenuItem) {
-        musicMode = sender.tag
+    @objc private func musicModeChanged(_ sender: NSPopUpButton) {
+        musicMode = (sender.indexOfSelectedItem == 0) ? 0 : 1
         applyStateToViews()
-        refreshMenuUI()
+        refreshUI()
     }
 
-    @objc private func selectFPS(_ sender: NSMenuItem) {
-        targetFPS = sender.tag
+    @objc private func fpsChanged(_ sender: NSPopUpButton) {
+        let map = [60, 30, 15]
+        let idx = max(0, min(map.count - 1, sender.indexOfSelectedItem))
+        targetFPS = map[idx]
         applyStateToViews()
-        refreshMenuUI()
+        refreshUI()
     }
 
     @objc private func togglePauseOnBattery() {
@@ -329,57 +380,51 @@ final class DesktopWallpaperAppDelegate: NSObject, NSApplicationDelegate, NSMenu
             renderers.forEach { $0.resetClock() }
         }
         applyStateToViews()
-        refreshMenuUI()
+        refreshUI()
     }
 
     @objc private func toggleFilmGrain() {
         filmGrain.toggle()
         applyStateToViews()
-        refreshMenuUI()
+        refreshUI()
     }
 
-    @objc private func selectPalette(_ sender: NSMenuItem) {
-        paletteIndex = sender.tag
-        cycleTickCount = 0
+    @objc private func paletteChanged(_ sender: NSPopUpButton) {
+        paletteIndex = max(0, sender.indexOfSelectedItem)
         applyStateToViews()
-        refreshMenuUI()
+        refreshUI()
     }
 
     @objc private func toggleAutoCyclePalette() {
         autoCyclePalette.toggle()
-        cycleTickCount = 0
-        refreshMenuUI()
-    }
-
-    func menuWillOpen(_ menu: NSMenu) {
-        isMenuOpen = true
-        scaleSlider?.doubleValue = renderScale
-        scaleLabel?.stringValue = "Độ phân giải GPU: \(Int(round(renderScale * 100)))%"
-    }
-
-    func menuDidClose(_ menu: NSMenu) {
-        isMenuOpen = false
+        refreshUI()
     }
 
     @objc private func renderScaleChanged(_ sender: NSSlider) {
         renderScale = sender.doubleValue
-        scaleLabel?.stringValue = "Độ phân giải GPU: \(Int(round(renderScale * 100)))%"
+        waveScaleLabel?.stringValue = "GPU Sóng: \(Int(round(renderScale * 100)))%"
         updateDrawableSizes()
     }
 
-    @objc private func selectScalePreset(_ sender: NSButton) {
-        renderScale = Double(sender.tag) / 100.0
-        scaleSlider?.doubleValue = renderScale
-        scaleLabel?.stringValue = "Độ phân giải GPU: \(sender.tag)%"
+    @objc private func grainScaleChanged(_ sender: NSSlider) {
+        grainScale = sender.doubleValue
+        grainScaleLabel?.stringValue = "GPU Film Grain: \(Int(round(grainScale * 100)))%"
         updateDrawableSizes()
     }
 
     private func updateDrawableSizes() {
-        for mv in mtkViews {
+        let outScale = filmGrain ? grainScale : renderScale
+        for (idx, mv) in mtkViews.enumerated() {
             if let screen = mv.window?.screen {
+                if idx < renderers.count {
+                    renderers[idx].waveDrawableSize = CGSize(
+                        width: max(screen.frame.width * renderScale, 1),
+                        height: max(screen.frame.height * renderScale, 1)
+                    )
+                }
                 mv.drawableSize = CGSize(
-                    width: max(screen.frame.width * renderScale, 1),
-                    height: max(screen.frame.height * renderScale, 1)
+                    width: max(screen.frame.width * outScale, 1),
+                    height: max(screen.frame.height * outScale, 1)
                 )
             }
         }
@@ -422,13 +467,18 @@ final class DesktopWallpaperAppDelegate: NSObject, NSApplicationDelegate, NSMenu
             mv.autoresizingMask = [.width, .height]
             mv.enableSetNeedsDisplay = false
             mv.autoResizeDrawable = false
+            let outScale = filmGrain ? grainScale : renderScale
             mv.drawableSize = CGSize(
-                width: max(screen.frame.width * renderScale, 1),
-                height: max(screen.frame.height * renderScale, 1)
+                width: max(screen.frame.width * outScale, 1),
+                height: max(screen.frame.height * outScale, 1)
             )
             window.contentView?.addSubview(mv)
 
             if let renderer = FluidMetalRenderer(mtkView: mv) {
+                renderer.waveDrawableSize = CGSize(
+                    width: max(screen.frame.width * renderScale, 1),
+                    height: max(screen.frame.height * renderScale, 1)
+                )
                 renderer.audioLevelProvider = { [weak self] in
                     guard let self = self, self.musicReactive else { return (0.0, 0.0, 0.0) }
                     let lvl = self.audioMonitor.currentLevels
@@ -458,13 +508,8 @@ final class DesktopWallpaperAppDelegate: NSObject, NSApplicationDelegate, NSMenu
             r.paletteIndex = paletteIndex
             r.grain = filmGrain ? 0.10 : 0.0
         }
+        updateDrawableSizes()
         for mv in mtkViews {
-            if let screen = mv.window?.screen {
-                mv.drawableSize = CGSize(
-                    width: max(screen.frame.width * renderScale, 1),
-                    height: max(screen.frame.height * renderScale, 1)
-                )
-            }
             mv.preferredFramesPerSecond = targetFPS
             mv.isPaused = paused
         }
