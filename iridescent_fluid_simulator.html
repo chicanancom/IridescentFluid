@@ -1,0 +1,655 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Iridescent Fluid Simulator</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Lucide Icons -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <!-- Google Fonts: Inter -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;900&display=swap" rel="stylesheet">
+    <style>
+        * {
+            box-sizing: border-box;
+            font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+            user-select: none;
+        }
+        html, body {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background-color: #121212;
+        }
+        canvas#glCanvas {
+            position: fixed;
+            inset: 0;
+            width: 100vw;
+            height: 100vh;
+            display: block;
+            z-index: 0;
+            cursor: grab;
+        }
+        canvas#glCanvas:active {
+            cursor: grabbing;
+        }
+        /* Thanh trượt tùy chỉnh */
+        input[type="range"] {
+            -webkit-appearance: none;
+            appearance: none;
+            height: 5px;
+            border-radius: 999px;
+            background: rgba(255, 255, 255, 0.22);
+            outline: none;
+        }
+        input[type="range"]::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            appearance: none;
+            width: 15px;
+            height: 15px;
+            border-radius: 50%;
+            background: #1ED760;
+            cursor: pointer;
+            box-shadow: 0 0 10px rgba(30, 215, 96, 0.6);
+            transition: transform 0.15s ease;
+        }
+        input[type="range"]::-webkit-slider-thumb:hover {
+            transform: scale(1.2);
+        }
+        /* Thanh cuộn tinh gọn cho bảng điều khiển */
+        .custom-scroll::-webkit-scrollbar {
+            width: 4px;
+        }
+        .custom-scroll::-webkit-scrollbar-track {
+            background: transparent;
+        }
+        .custom-scroll::-webkit-scrollbar-thumb {
+            background: rgba(255, 255, 255, 0.25);
+            border-radius: 999px;
+        }
+    </style>
+</head>
+<body class="text-white antialiased">
+
+    <!-- Canvas WebGL Toàn Màn Hình -->
+    <canvas id="glCanvas"></canvas>
+
+    <!-- Thông báo nổi (Toast) thay thế alert() -->
+    <div id="toastBox" class="fixed top-5 left-1/2 -translate-x-1/2 z-50 pointer-events-none opacity-0 transition-all duration-300 transform -translate-y-2">
+        <div class="bg-black/85 backdrop-blur-md text-white text-xs sm:text-sm font-semibold px-4 py-2.5 rounded-full border border-white/15 shadow-2xl flex items-center gap-2">
+            <span class="w-2 h-2 rounded-full bg-[#1ED760] animate-ping"></span>
+            <span id="toastMessage">Thông báo</span>
+        </div>
+    </div>
+
+    <!-- Thanh công cụ nhanh góc trên -->
+    <header class="fixed top-4 left-4 right-4 z-30 flex items-center justify-between pointer-events-none">
+        <div class="pointer-events-auto flex items-center gap-2.5 bg-black/55 backdrop-blur-xl px-4 py-2 rounded-full border border-white/15 shadow-lg">
+            <div class="w-6 h-6 rounded-full bg-[#1ED760] flex items-center justify-center text-black font-black text-xs">
+                <i data-lucide="waves" class="w-3.5 h-3.5 stroke-[2.5]"></i>
+            </div>
+            <span class="font-extrabold tracking-tight text-xs sm:text-sm">Iridescent <span class="text-[#1ED760]">Fluid</span></span>
+        </div>
+
+        <div class="pointer-events-auto flex items-center gap-2">
+            <button id="btnSnapshot" title="Lưu ảnh nền" class="flex items-center gap-1.5 bg-black/55 hover:bg-black/75 backdrop-blur-xl text-white text-xs font-bold px-3.5 py-2.5 rounded-full border border-white/15 shadow-lg transition active:scale-95">
+                <i data-lucide="camera" class="w-4 h-4 text-[#1ED760]"></i>
+                <span class="hidden sm:inline">Lưu ảnh</span>
+            </button>
+            <button id="btnTogglePanel" title="Ẩn/Hiện bảng điều khiển" class="flex items-center gap-1.5 bg-black/55 hover:bg-black/75 backdrop-blur-xl text-white text-xs font-bold px-3.5 py-2.5 rounded-full border border-white/15 shadow-lg transition active:scale-95">
+                <i data-lucide="sliders-horizontal" class="w-4 h-4"></i>
+                <span id="togglePanelText">Ẩn bảng</span>
+            </button>
+        </div>
+    </header>
+
+    <!-- Bảng Điều Khiển Nổi (Control Panel) -->
+    <aside id="controlPanel" class="fixed bottom-4 right-4 left-4 sm:left-auto sm:w-80 max-h-[78vh] overflow-y-auto custom-scroll z-30 bg-black/65 backdrop-blur-2xl rounded-3xl border border-white/15 p-5 shadow-2xl transition-all duration-300">
+        
+        <!-- 1. Bảng Màu Dải Sóng -->
+        <div class="mb-5">
+            <label class="block text-xs font-bold uppercase tracking-wider text-white/80 mb-2">Bảng màu dải sóng</label>
+            <div class="grid grid-cols-2 gap-2" id="paletteSelector">
+                <button data-palette="0" class="palette-btn active flex items-center gap-2 p-2 rounded-xl bg-white/20 border border-white/40 text-left transition-all">
+                    <span class="w-5 h-5 rounded-full shrink-0" style="background: linear-gradient(135deg, #8B85C1, #A8F0F8, #2B59C3, #1ED760, #D93829);"></span>
+                    <span class="text-[11px] font-bold leading-tight">Iridescent Silk</span>
+                </button>
+                <button data-palette="1" class="palette-btn flex items-center gap-2 p-2 rounded-xl bg-white/5 hover:bg-white/15 border border-white/10 text-left transition-all">
+                    <span class="w-5 h-5 rounded-full shrink-0" style="background: linear-gradient(135deg, #121212, #1ED760, #00F5D4, #A8F0F8, #FF007F);"></span>
+                    <span class="text-[11px] font-bold leading-tight">Emerald Neon Wave</span>
+                </button>
+                <button data-palette="2" class="palette-btn flex items-center gap-2 p-2 rounded-xl bg-white/5 hover:bg-white/15 border border-white/10 text-left transition-all">
+                    <span class="w-5 h-5 rounded-full shrink-0" style="background: linear-gradient(135deg, #3B0764, #E11D48, #FB923C, #FEF08A, #38BDF8);"></span>
+                    <span class="text-[11px] font-bold leading-tight">Solar Coral Silk</span>
+                </button>
+                <button data-palette="3" class="palette-btn flex items-center gap-2 p-2 rounded-xl bg-white/5 hover:bg-white/15 border border-white/10 text-left transition-all">
+                    <span class="w-5 h-5 rounded-full shrink-0" style="background: linear-gradient(135deg, #0F172A, #2563EB, #7DD3FC, #C084FC, #F472B6);"></span>
+                    <span class="text-[11px] font-bold leading-tight">Midnight Prism</span>
+                </button>
+            </div>
+        </div>
+
+        <!-- 2. Tinh chỉnh thông số sóng & hạt -->
+        <div class="space-y-3.5 mb-2">
+            <div>
+                <div class="flex justify-between text-[11px] font-semibold mb-1">
+                    <span class="text-white/75">Độ uốn lượn dải sóng</span>
+                    <span id="valDensity" class="text-white font-mono">1.0</span>
+                </div>
+                <input type="range" id="sliderDensity" min="0.4" max="2.5" step="0.1" value="1.0" class="w-full">
+            </div>
+
+            <div>
+                <div class="flex justify-between text-[11px] font-semibold mb-1">
+                    <span class="text-white/75">Độ làm mờ nhòe (Diffusion)</span>
+                    <span id="valBlur" class="text-white font-mono">0.75</span>
+                </div>
+                <input type="range" id="sliderBlur" min="0.10" max="1.00" step="0.05" value="0.75" class="w-full">
+            </div>
+
+            <div>
+                <div class="flex justify-between text-[11px] font-semibold mb-1">
+                    <span class="text-white/75">Độ sâu màu đen (Darkness)</span>
+                    <span id="valDarkness" class="text-white font-mono">0.55</span>
+                </div>
+                <input type="range" id="sliderDarkness" min="0.00" max="1.00" step="0.05" value="0.55" class="w-full">
+            </div>
+
+            <div>
+                <div class="flex justify-between text-[11px] font-semibold mb-1">
+                    <span class="text-white/75">Độ nhiễu hạt (Film Grain)</span>
+                    <span id="valNoise" class="text-white font-mono">0.10</span>
+                </div>
+                <input type="range" id="sliderNoise" min="0.00" max="0.25" step="0.01" value="0.10" class="w-full">
+            </div>
+
+            <div>
+                <div class="flex justify-between text-[11px] font-semibold mb-1">
+                    <span class="text-white/75">Tốc độ trôi dải lụa</span>
+                    <span id="valSpeed" class="text-white font-mono">1.0x</span>
+                </div>
+                <input type="range" id="sliderSpeed" min="0.0" max="3.0" step="0.1" value="1.0" class="w-full">
+            </div>
+
+            <div class="flex items-center justify-between pt-1">
+                <span class="text-[11px] font-semibold text-white/80">Ánh sáng lụa óng (Iridescence)</span>
+                <label class="relative inline-flex items-center cursor-pointer">
+                    <input type="checkbox" id="toggleIridescence" checked class="sr-only peer">
+                    <div class="w-9 h-5 bg-white/20 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-[#1ED760]"></div>
+                </label>
+            </div>
+        </div>
+    </aside>
+
+    <!-- Vertex Shader -->
+    <script id="vertexShader" type="x-shader/x-vertex">
+        attribute vec2 a_position;
+        void main() {
+            gl_Position = vec4(a_position, 0.0, 1.0);
+        }
+    </script>
+
+    <!-- Fragment Shader: Iridescent Fluid Mesh Waves + Soft Diffusion + Film Grain -->
+    <script id="fragmentShader" type="x-shader/x-fragment">
+        precision highp float;
+
+        uniform vec2 u_resolution;
+        uniform float u_time;
+        uniform vec2 u_mouse;
+        uniform float u_waveScale;
+        uniform float u_blur;
+        uniform float u_darkness;
+        uniform float u_grain;
+        uniform float u_iridescence;
+
+        // 5 màu dải lụa chuyển sắc đặc trưng
+        uniform vec3 u_c0; // Tím lavender nền
+        uniform vec3 u_c1; // Xanh ngọc sáng (Cyan highlight)
+        uniform vec3 u_c2; // Xanh dương đậm (Cobalt ribbon)
+        uniform vec3 u_c3; // Xanh lá rực (Emerald)
+        uniform vec3 u_c4; // Đỏ san hô / cam cháy (Coral red)
+
+        // Simplex 3D Noise
+        vec4 permute(vec4 x) { return mod(((x*34.0)+1.0)*x, 289.0); }
+        vec4 taylorInvSqrt(vec4 r) { return 1.79284291400159 - 0.85373472095314 * r; }
+
+        float snoise(vec3 v) {
+            const vec2 C = vec2(1.0/6.0, 1.0/3.0);
+            const vec4 D = vec4(0.0, 0.5, 1.0, 2.0);
+
+            vec3 i  = floor(v + dot(v, C.yyy));
+            vec3 x0 = v - i + dot(i, C.xxx);
+
+            vec3 g = step(x0.yzx, x0.xyz);
+            vec3 l = 1.0 - g;
+            vec3 i1 = min(g.xyz, l.zxy);
+            vec3 i2 = max(g.xyz, l.zxy);
+
+            vec3 x1 = x0 - i1 + 1.0 * C.xxx;
+            vec3 x2 = x0 - i2 + 2.0 * C.xxx;
+            vec3 x3 = x0 - 1.0 + 3.0 * C.xxx;
+
+            i = mod(i, 289.0);
+            vec4 p = permute(permute(permute(
+                        i.z + vec4(0.0, i1.z, i2.z, 1.0))
+                      + i.y + vec4(0.0, i1.y, i2.y, 1.0))
+                      + i.x + vec4(0.0, i1.x, i2.x, 1.0));
+
+            float n_ = 1.0/7.0;
+            vec3 ns = n_ * D.wyz - D.xzx;
+
+            vec4 j = p - 49.0 * floor(p * ns.z * ns.z);
+            vec4 x_ = floor(j * ns.z);
+            vec4 y_ = floor(j - 7.0 * x_);
+
+            vec4 x = x_ * ns.x + ns.yyyy;
+            vec4 y = y_ * ns.x + ns.yyyy;
+            vec4 h = 1.0 - abs(x) - abs(y);
+
+            vec4 b0 = vec4(x.xy, y.xy);
+            vec4 b1 = vec4(x.zw, y.zw);
+
+            vec4 s0 = floor(b0)*2.0 + 1.0;
+            vec4 s1 = floor(b1)*2.0 + 1.0;
+            vec4 sh = -step(h, vec4(0.0));
+
+            vec4 a0 = b0.xzyw + s0.xzyw*sh.xxyy;
+            vec4 a1 = b1.xzyw + s1.xzyw*sh.zzww;
+
+            vec3 p0 = vec3(a0.xy, h.x);
+            vec3 p1 = vec3(a0.zw, h.y);
+            vec3 p2 = vec3(a1.xy, h.z);
+            vec3 p3 = vec3(a1.zw, h.w);
+
+            vec4 norm = taylorInvSqrt(vec4(dot(p0,p0), dot(p1,p1), dot(p2,p2), dot(p3,p3)));
+            p0 *= norm.x;
+            p1 *= norm.y;
+            p2 *= norm.z;
+            p3 *= norm.w;
+
+            vec4 m = max(0.6 - vec4(dot(x0,x0), dot(x1,x1), dot(x2,x2), dot(x3,x3)), 0.0);
+            m = m * m;
+            return 42.0 * dot(m*m, vec4(dot(p0,x0), dot(p1,x1), dot(p2,x2), dot(p3,x3)));
+        }
+
+        // Hàm tạo nhiễu hạt Film Grain tự nhiên
+        float hash12(vec2 p) {
+            vec3 p3  = fract(vec3(p.xyx) * 0.1031);
+            p3 += dot(p3, p3.yzx + 33.33);
+            return fract((p3.x + p3.y) * p3.z);
+        }
+
+        // Tính màu sóng mờ mịn trong 1 pass duy nhất (Analytical Softness - 60FPS mượt mà)
+        vec3 evalWaveColor(vec2 p, float t, float scale, float softness) {
+            // Giảm tần số chi tiết nhỏ khi tăng độ mờ để dải sóng tự động nhòe rộng
+            float effectiveScale = scale * mix(1.05, 0.55, softness);
+
+            vec2 q = vec2(
+                snoise(vec3(p * 0.55 * effectiveScale, t * 0.50)),
+                snoise(vec3(p * 0.55 * effectiveScale + vec2(5.2, 1.3), t * 0.50))
+            );
+
+            vec2 r = vec2(
+                snoise(vec3(p * 0.68 * effectiveScale + 1.45 * q + vec2(1.7, 9.2), t * 0.65)),
+                snoise(vec3(p * 0.68 * effectiveScale + 1.45 * q + vec2(8.3, 2.8), t * 0.62))
+            );
+
+            // Trường sóng mềm mại, dải chuyển rộng và nhòe êm
+            float waveField = sin((p.x * 1.1 - p.y * 1.65 + r.x * 1.4 + q.y * 0.75) * 1.75);
+            float ridge = 1.0 - abs(waveField);
+            ridge = smoothstep(0.0, 1.0 + softness * 0.85, pow(clamp(ridge, 0.0, 1.0), mix(1.4, 0.75, softness)));
+
+            float accentField = snoise(vec3(p * 0.72 * effectiveScale + r * 0.85, t * 0.32));
+
+            // Mở rộng khoảng chuyển sắc (smoothstep range) theo độ mờ
+            float spread = 0.45 + softness * 0.85;
+            vec3 col = mix(u_c0, u_c2, smoothstep(-0.75 - spread, 0.75 + spread, r.y + p.x * 0.35));
+            col = mix(col, u_c1, smoothstep(0.05 - softness * 0.25, 1.05, ridge));
+
+            float emeraldMask = smoothstep(-0.05 - softness * 0.40, 0.75 + softness * 0.55, accentField + p.x * 0.32 + p.y * 0.22);
+            col = mix(col, u_c3, emeraldMask * 0.85);
+
+            float coralMask = smoothstep(0.25 - softness * 0.40, 1.0 + softness * 0.45, accentField + p.x * 0.50 + p.y * 0.40);
+            col = mix(col, u_c4, coralMask * 0.88);
+
+            // Pha trộn các mảng tối đen sâu (deep charcoal black) vào vùng trũng của sóng
+            float shadowField = snoise(vec3(p * 0.62 * effectiveScale - r * 0.95, t * 0.28 + 3.1));
+            float valleyMask = smoothstep(0.75, 0.05 - softness * 0.25, ridge);
+            float blackRegion = smoothstep(-0.25, 0.55, shadowField + valleyMask * 0.45 - p.y * 0.15);
+            float darkMix = clamp(blackRegion * u_darkness * 1.35, 0.0, 0.96);
+            col = mix(col, vec3(0.035, 0.035, 0.045), darkMix);
+
+            if (u_iridescence > 0.5) {
+                float sheen = smoothstep(0.35, 1.0, ridge) * 0.14 * (1.0 - darkMix * 0.8);
+                col += vec3(0.85, 0.96, 1.0) * sheen;
+            }
+
+            return col;
+        }
+
+        void main() {
+            vec2 uv = gl_FragCoord.xy / u_resolution.xy;
+            float aspect = u_resolution.x / u_resolution.y;
+            vec2 p = (uv - 0.5) * vec2(aspect, 1.0);
+
+            p += u_mouse * 0.45;
+
+            float t = u_time * 0.26;
+            vec3 col = evalWaveColor(p, t, u_waveScale, u_blur);
+
+            // --- LỚP PHỦ FILM GRAIN ---
+            float staticGrain = hash12(gl_FragCoord.xy);
+            float dynamicGrain = hash12(gl_FragCoord.xy + fract(u_time * 10.0) * 100.0);
+            float grain = (mix(staticGrain, dynamicGrain, 0.35) - 0.5) * u_grain;
+            col += vec3(grain);
+
+            gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+        }
+    </script>
+
+    <script>
+        // Khởi tạo Lucide Icons
+        lucide.createIcons();
+
+        // --- CẤU HÌNH BẢNG MÀU IRIDESCENT FLUID ---
+        const PALETTES = [
+            {
+                name: "Iridescent Silk",
+                c0: [0.51, 0.52, 0.78],   // Tím lavender dịu (#8285C7)
+                c1: [0.68, 0.94, 0.97],   // Xanh ngọc sáng (#ADF0F7)
+                c2: [0.22, 0.42, 0.82],   // Xanh cobalt (#386BD1)
+                c3: [0.10, 0.72, 0.34],   // Xanh lá rực (#1AB857)
+                c4: [0.80, 0.24, 0.18]    // Đỏ san hô trầm (#CC3D2E)
+            },
+            {
+                name: "Emerald Neon Wave",
+                c0: [0.08, 0.09, 0.14],   // Đen sâu
+                c1: [0.45, 0.98, 0.85],   // Ngọc bích sáng
+                c2: [0.11, 0.84, 0.38],   // Xanh ngọc lục bảo (#1ED760)
+                c3: [0.05, 0.55, 0.85],   // Xanh điện quang
+                c4: [0.95, 0.25, 0.55]    // Hồng neon
+            },
+            {
+                name: "Solar Coral Silk",
+                c0: [0.35, 0.16, 0.52],   // Tím mận
+                c1: [0.99, 0.88, 0.65],   // Vàng kem sáng
+                c2: [0.92, 0.32, 0.42],   // Hồng san hô
+                c3: [0.96, 0.55, 0.18],   // Cam rực
+                c4: [0.25, 0.65, 0.92]    // Xanh trời
+            },
+            {
+                name: "Midnight Prism",
+                c0: [0.14, 0.18, 0.38],   // Xanh đêm
+                c1: [0.75, 0.92, 1.00],   // Băng xanh sáng
+                c2: [0.24, 0.48, 0.92],   // Xanh dương
+                c3: [0.62, 0.42, 0.92],   // Tím thạch anh
+                c4: [0.92, 0.42, 0.72]    // Hồng phấn
+            }
+        ];
+
+        // --- TRẠNG THÁI ỨNG DỤNG ---
+        const state = {
+            paletteIndex: 0,
+            currentColors: JSON.parse(JSON.stringify(PALETTES[0])),
+            waveScale: 1.0,
+            blur: 0.75,
+            darkness: 0.55,
+            grain: 0.10,
+            speed: 1.0,
+            iridescence: 1.0,
+            mouse: { x: 0, y: 0, targetX: 0, targetY: 0, isDragging: false, lastX: 0, lastY: 0 }
+        };
+
+        // --- THÔNG BÁO NỔI (TOAST) ---
+        let toastTimer = null;
+        function showToast(msg) {
+            const box = document.getElementById('toastBox');
+            const text = document.getElementById('toastMessage');
+            text.textContent = msg;
+            box.classList.remove('opacity-0', '-translate-y-2');
+            box.classList.add('opacity-100', 'translate-y-0');
+            clearTimeout(toastTimer);
+            toastTimer = setTimeout(() => {
+                box.classList.add('opacity-0', '-translate-y-2');
+                box.classList.remove('opacity-100', 'translate-y-0');
+            }, 2800);
+        }
+
+        // --- THIẾT LẬP WEBGL ---
+        const canvas = document.getElementById('glCanvas');
+        const gl = canvas.getContext('webgl', { preserveDrawingBuffer: true });
+
+        function createShader(gl, type, source) {
+            const shader = gl.createShader(type);
+            gl.shaderSource(shader, source);
+            gl.compileShader(shader);
+            if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+                console.error('Shader compile error:', gl.getShaderInfoLog(shader));
+                gl.deleteShader(shader);
+                return null;
+            }
+            return shader;
+        }
+
+        const vsSource = document.getElementById('vertexShader').textContent;
+        const fsSource = document.getElementById('fragmentShader').textContent;
+        const vertexShader = createShader(gl, gl.VERTEX_SHADER, vsSource);
+        const fragmentShader = createShader(gl, gl.FRAGMENT_SHADER, fsSource);
+
+        const program = gl.createProgram();
+        gl.attachShader(program, vertexShader);
+        gl.attachShader(program, fragmentShader);
+        gl.linkProgram(program);
+
+        if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+            console.error('Program link error:', gl.getProgramInfoLog(program));
+        }
+
+        // Tạo hình chữ nhật phủ kín màn hình
+        const positionBuffer = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, positionBuffer);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([
+            -1, -1,
+             1, -1,
+            -1,  1,
+            -1,  1,
+             1, -1,
+             1,  1
+        ]), gl.STATIC_DRAW);
+
+        const posLoc = gl.getAttribLocation(program, 'a_position');
+        gl.enableVertexAttribArray(posLoc);
+        gl.vertexAttribPointer(posLoc, 2, gl.FLOAT, false, 0, 0);
+
+        // Lấy vị trí các biến Uniform
+        const uniforms = {
+            resolution: gl.getUniformLocation(program, 'u_resolution'),
+            time: gl.getUniformLocation(program, 'u_time'),
+            mouse: gl.getUniformLocation(program, 'u_mouse'),
+            waveScale: gl.getUniformLocation(program, 'u_waveScale'),
+            blur: gl.getUniformLocation(program, 'u_blur'),
+            darkness: gl.getUniformLocation(program, 'u_darkness'),
+            grain: gl.getUniformLocation(program, 'u_grain'),
+            iridescence: gl.getUniformLocation(program, 'u_iridescence'),
+            c0: gl.getUniformLocation(program, 'u_c0'),
+            c1: gl.getUniformLocation(program, 'u_c1'),
+            c2: gl.getUniformLocation(program, 'u_c2'),
+            c3: gl.getUniformLocation(program, 'u_c3'),
+            c4: gl.getUniformLocation(program, 'u_c4')
+        };
+
+        // Tự động điều chỉnh kích thước Canvas tối ưu hiệu năng (60FPS mượt mà)
+        function resizeCanvas() {
+            const renderScale = 0.65;
+            canvas.width = Math.floor(window.innerWidth * renderScale);
+            canvas.height = Math.floor(window.innerHeight * renderScale);
+            gl.viewport(0, 0, canvas.width, canvas.height);
+        }
+        window.addEventListener('resize', resizeCanvas);
+        resizeCanvas();
+
+        // --- TƯƠNG TÁC CHUỘT & CẢM ỨNG ---
+        function onPointerDown(x, y) {
+            state.mouse.isDragging = true;
+            state.mouse.lastX = x;
+            state.mouse.lastY = y;
+        }
+        function onPointerMove(x, y) {
+            if (!state.mouse.isDragging) return;
+            const dx = (x - state.mouse.lastX) / window.innerWidth;
+            const dy = (y - state.mouse.lastY) / window.innerHeight;
+            state.mouse.targetX += dx * 2.2;
+            state.mouse.targetY -= dy * 2.2;
+            state.mouse.lastX = x;
+            state.mouse.lastY = y;
+        }
+        function onPointerUp() {
+            state.mouse.isDragging = false;
+        }
+
+        canvas.addEventListener('mousedown', (e) => onPointerDown(e.clientX, e.clientY));
+        window.addEventListener('mousemove', (e) => onPointerMove(e.clientX, e.clientY));
+        window.addEventListener('mouseup', onPointerUp);
+
+        canvas.addEventListener('touchstart', (e) => {
+            if (e.touches.length > 0) onPointerDown(e.touches[0].clientX, e.touches[0].clientY);
+        }, { passive: true });
+        window.addEventListener('touchmove', (e) => {
+            if (e.touches.length > 0) onPointerMove(e.touches[0].clientX, e.touches[0].clientY);
+        }, { passive: true });
+        window.addEventListener('touchend', onPointerUp);
+
+        // --- SỰ KIỆN BẢNG ĐIỀU KHIỂN ---
+        // Chọn bảng màu
+        document.querySelectorAll('.palette-btn').forEach(btn => {
+            btn.addEventListener('click', () => {
+                document.querySelectorAll('.palette-btn').forEach(b => {
+                    b.classList.remove('active', 'bg-white/20', 'border-white/40');
+                    b.classList.add('bg-white/5', 'border-white/10');
+                });
+                btn.classList.add('active', 'bg-white/20', 'border-white/40');
+                btn.classList.remove('bg-white/5', 'border-white/10');
+                state.paletteIndex = parseInt(btn.dataset.palette, 10);
+            });
+        });
+
+        // Các thanh trượt thông số
+        document.getElementById('sliderDensity').addEventListener('input', (e) => {
+            state.waveScale = parseFloat(e.target.value);
+            document.getElementById('valDensity').textContent = state.waveScale.toFixed(1);
+        });
+
+        document.getElementById('sliderBlur').addEventListener('input', (e) => {
+            state.blur = parseFloat(e.target.value);
+            document.getElementById('valBlur').textContent = state.blur.toFixed(2);
+        });
+
+        document.getElementById('sliderDarkness').addEventListener('input', (e) => {
+            state.darkness = parseFloat(e.target.value);
+            document.getElementById('valDarkness').textContent = state.darkness.toFixed(2);
+        });
+
+        document.getElementById('sliderNoise').addEventListener('input', (e) => {
+            state.grain = parseFloat(e.target.value);
+            document.getElementById('valNoise').textContent = state.grain.toFixed(2);
+        });
+
+        document.getElementById('sliderSpeed').addEventListener('input', (e) => {
+            state.speed = parseFloat(e.target.value);
+            document.getElementById('valSpeed').textContent = state.speed.toFixed(1) + 'x';
+        });
+
+        document.getElementById('toggleIridescence').addEventListener('change', (e) => {
+            state.iridescence = e.target.checked ? 1.0 : 0.0;
+        });
+
+        // Ẩn / Hiện bảng điều khiển
+        let panelVisible = true;
+        document.getElementById('btnTogglePanel').addEventListener('click', () => {
+            const panel = document.getElementById('controlPanel');
+            const label = document.getElementById('togglePanelText');
+            panelVisible = !panelVisible;
+            if (panelVisible) {
+                panel.classList.remove('opacity-0', 'pointer-events-none', 'translate-y-6');
+                label.textContent = 'Ẩn bảng';
+            } else {
+                panel.classList.add('opacity-0', 'pointer-events-none', 'translate-y-6');
+                label.textContent = 'Bảng chỉnh';
+            }
+        });
+
+        // Lưu ảnh nền chất lượng cao
+        document.getElementById('btnSnapshot').addEventListener('click', () => {
+            try {
+                const link = document.createElement('a');
+                link.download = `iridescent-fluid-bg-${Date.now()}.png`;
+                link.href = canvas.toDataURL('image/png');
+                link.click();
+                showToast('Đã tải xuống hình nền!');
+            } catch (err) {
+                console.error(err);
+                showToast('Không thể xuất ảnh, vui lòng thử lại');
+            }
+        });
+
+        // --- VÒNG LẶP RENDER CHÍNH (60FPS) ---
+        let lastFrameTime = performance.now();
+        let accumulatedTime = 0;
+
+        function lerpColor(curr, target, factor) {
+            return [
+                curr[0] + (target[0] - curr[0]) * factor,
+                curr[1] + (target[1] - curr[1]) * factor,
+                curr[2] + (target[2] - curr[2]) * factor
+            ];
+        }
+
+        function animate(now) {
+            const dt = (now - lastFrameTime) / 1000;
+            lastFrameTime = now;
+            accumulatedTime += dt * state.speed;
+
+            // Làm mượt chuyển động chuột
+            state.mouse.x += (state.mouse.targetX - state.mouse.x) * 0.08;
+            state.mouse.y += (state.mouse.targetY - state.mouse.y) * 0.08;
+
+            // Chuyển màu mượt mà giữa các bảng màu
+            const targetPal = PALETTES[state.paletteIndex];
+            state.currentColors.c0 = lerpColor(state.currentColors.c0, targetPal.c0, 0.07);
+            state.currentColors.c1 = lerpColor(state.currentColors.c1, targetPal.c1, 0.07);
+            state.currentColors.c2 = lerpColor(state.currentColors.c2, targetPal.c2, 0.07);
+            state.currentColors.c3 = lerpColor(state.currentColors.c3, targetPal.c3, 0.07);
+            state.currentColors.c4 = lerpColor(state.currentColors.c4, targetPal.c4, 0.07);
+
+            // Vẽ WebGL Shader
+            gl.useProgram(program);
+            gl.uniform2f(uniforms.resolution, canvas.width, canvas.height);
+            gl.uniform1f(uniforms.time, accumulatedTime);
+            gl.uniform2f(uniforms.mouse, state.mouse.x, state.mouse.y);
+            gl.uniform1f(uniforms.waveScale, state.waveScale);
+            gl.uniform1f(uniforms.blur, state.blur);
+            gl.uniform1f(uniforms.darkness, state.darkness);
+            gl.uniform1f(uniforms.grain, state.grain);
+            gl.uniform1f(uniforms.iridescence, state.iridescence);
+
+            gl.uniform3fv(uniforms.c0, state.currentColors.c0);
+            gl.uniform3fv(uniforms.c1, state.currentColors.c1);
+            gl.uniform3fv(uniforms.c2, state.currentColors.c2);
+            gl.uniform3fv(uniforms.c3, state.currentColors.c3);
+            gl.uniform3fv(uniforms.c4, state.currentColors.c4);
+
+            gl.drawArrays(gl.TRIANGLES, 0, 6);
+            requestAnimationFrame(animate);
+        }
+
+        window.onload = function () {
+            requestAnimationFrame(animate);
+        };
+    </script>
+</body>
+</html>

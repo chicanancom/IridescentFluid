@@ -1,0 +1,5 @@
+.DS_Store
+*.o
+IridescentFluidSaver/build/
+IridescentFluidWallpaper.app/
+iridescent_fluid_wallpaper.png
