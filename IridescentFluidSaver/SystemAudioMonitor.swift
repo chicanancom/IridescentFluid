@@ -12,18 +12,24 @@ final class SystemAudioMonitor {
 
     private var lock = os_unfair_lock_s()
     private var rawBass: Float = 0.0
-    private var rawMid: Float = 0.0
+    private var rawVocal: Float = 0.0
     private var rawBeat: Float = 0.0
-    private var avgBass: Float = 0.01
-    private var lpState: Float = 0.0
+    private var rawVocalOnset: Float = 0.0
 
-    var currentLevels: (bass: Float, mid: Float, beat: Float) {
+    private var avgBass: Float = 0.01
+    private var avgVocal: Float = 0.01
+    private var lpBass: Float = 0.0
+    private var lpVocalLow: Float = 0.0
+    private var lpVocalHigh: Float = 0.0
+
+    var currentLevels: (bass: Float, vocal: Float, beat: Float, vocalOnset: Float) {
         os_unfair_lock_lock(&lock)
         let b = rawBass
-        let m = rawMid
+        let v = rawVocal
         let bt = rawBeat
+        let vo = rawVocalOnset
         os_unfair_lock_unlock(&lock)
-        return (b, m, bt)
+        return (b, v, bt, vo)
     }
 
     @discardableResult
@@ -83,10 +89,16 @@ final class SystemAudioMonitor {
             let samples = dataPtr.assumingMemoryBound(to: Float.self)
 
             var bassSum: Float = 0.0
-            var midSum: Float = 0.0
+            var vocalSum: Float = 0.0
             var frameCount = 0
-            var lp = self.lpState
-            let alpha: Float = 0.025
+
+            var lpB = self.lpBass
+            var lpVL = self.lpVocalLow
+            var lpVH = self.lpVocalHigh
+
+            let alphaBass: Float = 0.025       // ~180Hz low-pass for bass
+            let alphaVocalLow: Float = 0.040   // ~300Hz high-pass cutoff
+            let alphaVocalHigh: Float = 0.360  // ~3.5kHz low-pass cutoff
 
             var i = 0
             while i < floatCount {
@@ -97,33 +109,49 @@ final class SystemAudioMonitor {
                 }
                 mono /= Float(chEnd - i)
 
-                lp += alpha * (mono - lp)
-                let hi = mono - lp
-                bassSum += lp * lp
-                midSum += hi * hi
+                lpB += alphaBass * (mono - lpB)
+                bassSum += lpB * lpB
+
+                // Band-pass ~300Hz - 3.5kHz (human vocal range)
+                lpVL += alphaVocalLow * (mono - lpVL)
+                let noBass = mono - lpVL
+                lpVH += alphaVocalHigh * (noBass - lpVH)
+                vocalSum += lpVH * lpVH
+
                 frameCount += 1
                 i += channels
             }
 
-            self.lpState = lp
+            self.lpBass = lpB
+            self.lpVocalLow = lpVL
+            self.lpVocalHigh = lpVH
+
             if frameCount > 0 {
                 let bassRMS = sqrt(bassSum / Float(frameCount))
-                let midRMS = sqrt(midSum / Float(frameCount))
+                let vocalRMS = sqrt(vocalSum / Float(frameCount))
 
                 let instantBass = min(max(bassRMS * 10.0, 0.0), 2.0)
-                let instantMid = min(max(midRMS * 10.0, 0.0), 2.0)
+                let instantVocal = min(max(vocalRMS * 13.0, 0.0), 2.0)
 
-                // Adaptive beat-onset detection
+                // Bass beat-onset detection
                 self.avgBass = self.avgBass * 0.96 + instantBass * 0.04
-                let threshold = max(self.avgBass * 1.18, 0.03)
-                let onset: Float = instantBass > threshold
-                    ? min((instantBass - threshold) * 3.5, 1.5)
+                let bassThreshold = max(self.avgBass * 1.18, 0.03)
+                let bassOnset: Float = instantBass > bassThreshold
+                    ? min((instantBass - bassThreshold) * 3.5, 1.5)
+                    : 0.0
+
+                // Vocal syllable/phrase onset detection
+                self.avgVocal = self.avgVocal * 0.95 + instantVocal * 0.05
+                let vocalThreshold = max(self.avgVocal * 1.12, 0.025)
+                let vocalOnset: Float = instantVocal > vocalThreshold
+                    ? min((instantVocal - vocalThreshold) * 3.8, 1.5)
                     : 0.0
 
                 os_unfair_lock_lock(&self.lock)
                 self.rawBass = self.rawBass * 0.45 + instantBass * 0.55
-                self.rawMid = self.rawMid * 0.45 + instantMid * 0.55
-                self.rawBeat = max(self.rawBeat * 0.84, onset)
+                self.rawVocal = self.rawVocal * 0.40 + instantVocal * 0.60
+                self.rawBeat = max(self.rawBeat * 0.84, bassOnset)
+                self.rawVocalOnset = max(self.rawVocalOnset * 0.86, vocalOnset)
                 os_unfair_lock_unlock(&self.lock)
             }
         }
@@ -166,8 +194,9 @@ final class SystemAudioMonitor {
 
         os_unfair_lock_lock(&lock)
         rawBass = 0.0
-        rawMid = 0.0
+        rawVocal = 0.0
         rawBeat = 0.0
+        rawVocalOnset = 0.0
         os_unfair_lock_unlock(&lock)
     }
 

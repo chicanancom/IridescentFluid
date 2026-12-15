@@ -61,6 +61,54 @@ struct FluidPalette {
             c2: SIMD4<Float>(0.24, 0.48, 0.92, 1.0),
             c3: SIMD4<Float>(0.62, 0.42, 0.92, 1.0),
             c4: SIMD4<Float>(0.92, 0.42, 0.72, 1.0)
+        ),
+        FluidPalette(
+            name: "Aurora Borealis",
+            c0: SIMD4<Float>(0.05, 0.10, 0.22, 1.0),
+            c1: SIMD4<Float>(0.68, 1.00, 0.88, 1.0),
+            c2: SIMD4<Float>(0.08, 0.78, 0.56, 1.0),
+            c3: SIMD4<Float>(0.18, 0.62, 0.92, 1.0),
+            c4: SIMD4<Float>(0.58, 0.28, 0.88, 1.0)
+        ),
+        FluidPalette(
+            name: "Cyberpunk Sunset",
+            c0: SIMD4<Float>(0.16, 0.05, 0.24, 1.0),
+            c1: SIMD4<Float>(1.00, 0.78, 0.45, 1.0),
+            c2: SIMD4<Float>(0.95, 0.16, 0.52, 1.0),
+            c3: SIMD4<Float>(0.48, 0.18, 0.92, 1.0),
+            c4: SIMD4<Float>(0.12, 0.88, 0.95, 1.0)
+        ),
+        FluidPalette(
+            name: "Rose Gold Velvet",
+            c0: SIMD4<Float>(0.18, 0.11, 0.14, 1.0),
+            c1: SIMD4<Float>(0.99, 0.89, 0.82, 1.0),
+            c2: SIMD4<Float>(0.85, 0.52, 0.50, 1.0),
+            c3: SIMD4<Float>(0.64, 0.42, 0.58, 1.0),
+            c4: SIMD4<Float>(0.92, 0.66, 0.38, 1.0)
+        ),
+        FluidPalette(
+            name: "Ocean Bioluminescence",
+            c0: SIMD4<Float>(0.03, 0.09, 0.20, 1.0),
+            c1: SIMD4<Float>(0.55, 0.98, 1.00, 1.0),
+            c2: SIMD4<Float>(0.06, 0.38, 0.82, 1.0),
+            c3: SIMD4<Float>(0.08, 0.82, 0.72, 1.0),
+            c4: SIMD4<Float>(0.86, 0.28, 0.68, 1.0)
+        ),
+        FluidPalette(
+            name: "Sakura Mist",
+            c0: SIMD4<Float>(0.22, 0.16, 0.34, 1.0),
+            c1: SIMD4<Float>(1.00, 0.90, 0.95, 1.0),
+            c2: SIMD4<Float>(0.95, 0.52, 0.68, 1.0),
+            c3: SIMD4<Float>(0.66, 0.56, 0.92, 1.0),
+            c4: SIMD4<Float>(0.45, 0.78, 0.98, 1.0)
+        ),
+        FluidPalette(
+            name: "Obsidian & Gold",
+            c0: SIMD4<Float>(0.06, 0.06, 0.08, 1.0),
+            c1: SIMD4<Float>(1.00, 0.86, 0.46, 1.0),
+            c2: SIMD4<Float>(0.78, 0.52, 0.18, 1.0),
+            c3: SIMD4<Float>(0.14, 0.48, 0.42, 1.0),
+            c4: SIMD4<Float>(0.74, 0.20, 0.22, 1.0)
         )
     ]
 }
@@ -74,14 +122,14 @@ final class FluidMetalRenderer: NSObject, MTKViewDelegate {
     var waveScale: Float = 1.0
     var blur: Float = 0.75
     var darkness: Float = 0.55
-    var grain: Float = 0.10
+    var grain: Float = 0.0
     var speed: Float = 1.0
     var iridescence: Float = 1.0
-    var audioLevelProvider: (() -> (bass: Float, mid: Float, beat: Float))?
+    var audioLevelProvider: (() -> (primary: Float, accent: Float, onset: Float))?
 
-    private var smoothBass: Float = 0.0
-    private var smoothMid: Float = 0.0
-    private var smoothBeat: Float = 0.0
+    private var smoothPrimary: Float = 0.0
+    private var smoothAccent: Float = 0.0
+    private var smoothOnset: Float = 0.0
 
     private var currentC0 = FluidPalette.all[0].c0
     private var currentC1 = FluidPalette.all[0].c1
@@ -138,14 +186,14 @@ final class FluidMetalRenderer: NSObject, MTKViewDelegate {
         let dt = Float(min(max(now - lastTimestamp, 0.0), 0.2))
         lastTimestamp = now
 
-        let targetAudio = audioLevelProvider?() ?? (bass: 0.0, mid: 0.0, beat: 0.0)
-        smoothBass = smoothBass * 0.60 + targetAudio.bass * 0.40
-        smoothMid = smoothMid * 0.65 + targetAudio.mid * 0.35
-        smoothBeat = smoothBeat * 0.55 + targetAudio.beat * 0.45
+        let targetAudio = audioLevelProvider?() ?? (primary: 0.0, accent: 0.0, onset: 0.0)
+        smoothPrimary = smoothPrimary * 0.78 + targetAudio.primary * 0.34
+        smoothAccent = smoothAccent * 0.80 + targetAudio.accent * 0.30
+        smoothOnset = smoothOnset * 0.78 + targetAudio.onset * 0.22
 
-        let hasAudio = (smoothBass > 0.015 || smoothMid > 0.015 || smoothBeat > 0.015)
+        let hasAudio = (smoothPrimary > 0.015 || smoothAccent > 0.015 || smoothOnset > 0.015)
         let dynamicSpeed = hasAudio
-            ? speed * (0.25 + smoothBeat * 4.8 + smoothBass * 1.4)
+            ? speed * (0.70 + smoothOnset * 1.4 + smoothPrimary * 0.9)
             : speed
         accumulatedTime += dt * dynamicSpeed
 
@@ -177,8 +225,8 @@ final class FluidMetalRenderer: NSObject, MTKViewDelegate {
             darkness: darkness,
             grain: grain,
             iridescence: iridescence,
-            audioBass: min(smoothBass + smoothBeat * 0.85, 1.8),
-            audioMid: min(smoothMid + smoothBeat * 0.4, 1.8),
+            audioBass: min(smoothPrimary * 0.45 + smoothOnset * 0.35, 0.75),
+            audioMid: min(smoothAccent * 0.45 + smoothOnset * 0.20, 0.75),
             c0: currentC0,
             c1: currentC1,
             c2: currentC2,

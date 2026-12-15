@@ -119,20 +119,21 @@ float hash12(float2 p) {
 }
 
 float3 evalWaveColor(float2 p, float t, constant FluidUniforms& u) {
-    float softness = clamp(u.blur - u.audioBass * 0.08, 0.25, 1.0);
-    float effectiveScale = (u.waveScale + u.audioBass * 0.16) * mix(1.05, 0.55, softness);
+    float softness = clamp(u.blur - u.audioBass * 0.03, 0.25, 1.0);
+    float effectiveScale = (u.waveScale + u.audioBass * 0.06) * mix(1.05, 0.55, softness);
 
     float2 q = float2(
         snoise(float3(p * 0.55 * effectiveScale, t * 0.50)),
         snoise(float3(p * 0.55 * effectiveScale + float2(5.2, 1.3), t * 0.50))
     );
 
+    float warpBoost = 1.0 + u.audioBass * 0.18;
     float2 r = float2(
-        snoise(float3(p * 0.68 * effectiveScale + 1.45 * q + float2(1.7, 9.2), t * 0.65)),
-        snoise(float3(p * 0.68 * effectiveScale + 1.45 * q + float2(8.3, 2.8), t * 0.62))
+        snoise(float3(p * 0.68 * effectiveScale + 1.45 * warpBoost * q + float2(1.7, 9.2), t * 0.65)),
+        snoise(float3(p * 0.68 * effectiveScale + 1.45 * warpBoost * q + float2(8.3, 2.8), t * 0.62))
     );
 
-    float waveField = sin((p.x * 1.1 - p.y * 1.65 + r.x * 1.4 + q.y * 0.75) * 1.75);
+    float waveField = sin((p.x * 1.1 - p.y * 1.65 + r.x * 1.4 * warpBoost + q.y * 0.75 * warpBoost) * 1.75);
     float ridge = 1.0 - abs(waveField);
     ridge = smoothstep(0.0, 1.0 + softness * 0.85, pow(clamp(ridge, 0.0, 1.0), mix(1.4, 0.75, softness)));
 
@@ -155,7 +156,7 @@ float3 evalWaveColor(float2 p, float t, constant FluidUniforms& u) {
     col = mix(col, float3(0.035, 0.035, 0.045), darkMix);
 
     if (u.iridescence > 0.5) {
-        float sheen = smoothstep(0.35, 1.0, ridge) * (0.14 + u.audioMid * 0.22) * (1.0 - darkMix * 0.8);
+        float sheen = smoothstep(0.35, 1.0, ridge) * (0.10 + u.audioMid * 0.12) * (1.0 - darkMix * 0.8);
         col += float3(0.85, 0.96, 1.0) * sheen;
     }
 
@@ -170,15 +171,17 @@ fragment float4 fragment_main(VertexOut in [[stage_in]],
     float2 p = (uv - 0.5) * float2(aspect, 1.0);
 
     p += u.mouse * 0.45;
-    p *= (1.0 - u.audioBass * 0.08);
+    p *= (1.0 - u.audioBass * 0.03);
 
     float t = u.time * 0.26;
     float3 col = evalWaveColor(p, t, u);
 
-    float staticGrain = hash12(fragCoord);
-    float dynamicGrain = hash12(fragCoord + fract(u.time * 10.0) * 100.0);
-    float grain = (mix(staticGrain, dynamicGrain, 0.35) - 0.5) * u.grain;
-    col += float3(grain);
+    if (u.grain > 0.001) {
+        float dynamicGrain = hash12(fragCoord + fract(u.time * 10.0) * 100.0);
+        float grainStrength = u.grain + u.audioMid * 0.05;
+        float grain = (dynamicGrain - 0.5) * grainStrength;
+        col += float3(grain);
+    }
 
     return float4(clamp(col, 0.0, 1.0), 1.0);
 }
